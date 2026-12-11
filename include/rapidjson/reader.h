@@ -1480,8 +1480,9 @@ private:
         double d = 0.0;
         bool useNanOrInf = false;
 
-        // Parse minus
+        // Parse sign: an optional minus or plus. A leading plus is accepted and ignored.
         bool minus = Consume(s, '-');
+        const bool plus = !minus && Consume(s, '+');
 
         // Parse int: zero / ( digit1-9 *DIGIT )
         unsigned i = 0;
@@ -1686,7 +1687,10 @@ private:
             if (parseFlags & kParseInsituFlag) {
                 s.Pop();  // Pop stack no matter if it will be used or not.
                 typename InputStream::Ch* head = is.PutBegin();
-                const size_t length = s.Tell() - startOffset;
+                // The leading plus is not part of the number.
+                const size_t length = s.Tell() - startOffset - (plus ? 1 : 0);
+                if (plus)
+                    ++head;
                 RAPIDJSON_ASSERT(length <= 0xFFFFFFFF);
                 // unable to insert the \0 character here, it will erase the comma after this number
                 const typename TargetEncoding::Ch* const str = reinterpret_cast<typename TargetEncoding::Ch*>(head);
@@ -1695,6 +1699,12 @@ private:
             else {
                 SizeType numCharsToCopy = static_cast<SizeType>(s.Length());
                 GenericStringStream<UTF8<NumberCharacter> > srcStream(s.Pop());
+                if (plus) {
+                    // The leading plus was pushed onto the stack but is not part of the number.
+                    srcStream.Take();
+                    RAPIDJSON_ASSERT(numCharsToCopy > 0);
+                    --numCharsToCopy;
+                }
                 StackStream<typename TargetEncoding::Ch> dstStream(stack_);
                 while (numCharsToCopy--) {
                     Transcoder<UTF8<typename TargetEncoding::Ch>, TargetEncoding>::Transcode(srcStream, dstStream);

@@ -156,11 +156,12 @@ inline char* Prettify(char* buffer, int length, int k, int maxDecimalPlaces) {
 
     if (0 <= k && kk <= 21) {
         // 1234e7 -> 12340000000
+        // The value is integral, so no decimal point or trailing zero is written
+        // (1.0 -> 1). Note that -0.0 is handled by the IsZero() path in dtoa() and
+        // still writes "-0.0".
         for (int i = length; i < kk; i++)
             buffer[i] = '0';
-        buffer[kk] = '.';
-        buffer[kk + 1] = '0';
-        return &buffer[kk + 2];
+        return &buffer[kk];
     }
     else if (0 < kk && kk <= 21) {
         // 1234e-2 -> 12.34

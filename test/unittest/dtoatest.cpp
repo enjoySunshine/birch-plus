@@ -31,8 +31,8 @@ TEST(dtoa, normal) {
 
     TEST_DTOA(0.0, "0.0");
     TEST_DTOA(-0.0, "-0.0");
-    TEST_DTOA(1.0, "1.0");
-    TEST_DTOA(-1.0, "-1.0");
+    TEST_DTOA(1.0, "1");
+    TEST_DTOA(-1.0, "-1");
     TEST_DTOA(1.2345, "1.2345");
     TEST_DTOA(1.2345678, "1.2345678");
     TEST_DTOA(0.123456789012, "0.123456789012");
@@ -61,8 +61,8 @@ TEST(dtoa, maxDecimalPlaces) {
     TEST_DTOA(3, 0.0, "0.0");
     TEST_DTOA(1, 0.0, "0.0");
     TEST_DTOA(3, -0.0, "-0.0");
-    TEST_DTOA(3, 1.0, "1.0");
-    TEST_DTOA(3, -1.0, "-1.0");
+    TEST_DTOA(3, 1.0, "1");
+    TEST_DTOA(3, -1.0, "-1");
     TEST_DTOA(3, 1.2345, "1.234");
     TEST_DTOA(2, 1.2345, "1.23");
     TEST_DTOA(1, 1.2345, "1.2");

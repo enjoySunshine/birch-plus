@@ -20,6 +20,9 @@
 #include "rapidjson/stringbuffer.h"
 #include "rapidjson/memorybuffer.h"
 
+#include <string>
+#include <vector>
+
 #ifdef __clang__
 RAPIDJSON_DIAG_PUSH
 RAPIDJSON_DIAG_OFF(c++98-compat)
@@ -131,12 +134,160 @@ TEST(Writer, Double) {
     TEST_ROUNDTRIP("0.0");
     TEST_ROUNDTRIP("-0.0"); // Issue #289
     TEST_ROUNDTRIP("1e30");
-    TEST_ROUNDTRIP("1.0");
+    // Integral doubles are written without a trailing ".0" (1.0 -> 1).
+    {
+        StringStream s("1.0");
+        StringBuffer buffer;
+        Writer<StringBuffer> writer(buffer);
+        Reader reader;
+        reader.Parse<kParseFullPrecisionFlag>(s, writer);
+        EXPECT_STREQ("1", buffer.GetString());
+        EXPECT_TRUE(writer.IsComplete());
+    }
     TEST_ROUNDTRIP("5e-324"); // Min subnormal positive double
     TEST_ROUNDTRIP("2.225073858507201e-308"); // Max subnormal positive double
     TEST_ROUNDTRIP("2.2250738585072014e-308"); // Min normal positive double
     TEST_ROUNDTRIP("1.7976931348623157e308"); // Max double
 
+}
+
+// Feeds text through an explicit list of chunks. A chunk list containing one
+// byte per element is the "one byte at a time" reader; two chunks split at an
+// arbitrary position models a cut between any two characters.
+struct ChunkedStringStream {
+    typedef char Ch;
+    std::vector<std::string> chunks_;
+    size_t ci_;
+    size_t pos_;
+
+    explicit ChunkedStringStream(const std::vector<std::string>& chunks)
+        : chunks_(chunks), ci_(0), pos_(0) { Advance(); }
+
+    void Advance() {
+        while (ci_ < chunks_.size() && pos_ >= chunks_[ci_].size()) { ++ci_; pos_ = 0; }
+    }
+    Ch Peek() const { return ci_ < chunks_.size() ? chunks_[ci_][pos_] : '\0'; }
+    Ch Take() {
+        Ch c = Peek();
+        if (ci_ < chunks_.size()) { ++pos_; Advance(); }
+        return c;
+    }
+    size_t Tell() const {
+        size_t n = pos_;
+        for (size_t i = 0; i < ci_ && i < chunks_.size(); ++i) n += chunks_[i].size();
+        return n;
+    }
+
+    // Required by the insitu parsing template; never used by ParseStream below.
+    Ch* PutBegin() {
+        size_t total = 0;
+        for (size_t i = 0; i < chunks_.size(); ++i) total += chunks_[i].size();
+        putbuf_.assign(total + 1, '\0');
+        putpos_ = 0;
+        return &putbuf_[0];
+    }
+    void Put(Ch c) {
+        if (putpos_ < putbuf_.size()) putbuf_[putpos_++] = c;
+    }
+    size_t PutEnd(Ch* begin) {
+        return begin == &putbuf_[0] ? putpos_ : 0;
+    }
+
+private:
+    std::string putbuf_;
+    size_t putpos_;
+};
+
+static std::string DumpDocument(const std::vector<std::string>& chunks, bool* accepted) {
+    ChunkedStringStream is(chunks);
+    Document doc;
+    doc.ParseStream(is);
+    if (doc.HasParseError()) {
+        *accepted = false;
+        return std::string();
+    }
+    StringBuffer buffer;
+    Writer<StringBuffer> writer(buffer);
+    doc.Accept(writer);
+    *accepted = true;
+    return std::string(buffer.GetString());
+}
+
+static std::string WriteBackCell(const std::vector<std::string>& chunks, bool* accepted) {
+    ChunkedStringStream is(chunks);
+    Document doc;
+    doc.ParseStream(is);
+    if (doc.HasParseError() || !doc.IsNumber()) {
+        *accepted = false;
+        return std::string();
+    }
+    StringBuffer buffer;
+    Writer<StringBuffer> writer(buffer);
+    doc.Accept(writer);
+    *accepted = true;
+    return std::string(buffer.GetString());
+}
+
+static std::vector<std::string> OneByteChunks(const std::string& text) {
+    std::vector<std::string> chunks;
+    for (size_t i = 0; i < text.size(); ++i) chunks.push_back(text.substr(i, 1));
+    return chunks;
+}
+
+TEST(Writer, LedgerNumberNormalization) {
+    struct Cell { const char* input; const char* expected; };
+    const Cell cells[] = {
+        { "+12",   "12"    }, // leading plus dropped, integer stays integer
+        { "1",     "1"     }, // plain integer untouched
+        { "1.0",   "1"     }, // integral double drops ".0"
+        { "1.5",   "1.5"   }, // fractional part preserved
+        { "00.1",  nullptr }, // leading zero still rejected
+        { "+1.5",  "1.5"   }, // plus + fraction kept
+        { "+2.0",  "2"     }, // plus + integral double normalized
+        { "2.0",   "2"     }, // plain integral double normalized the same way
+        { "-1",    "-1"    }, // negative integer untouched
+        { "-0.0",  "-0.0"  }, // negative zero keeps its original spelling
+    };
+
+    for (size_t i = 0; i < sizeof(cells) / sizeof(cells[0]); ++i) {
+        const std::string text = cells[i].input;
+        const bool shouldAccept = cells[i].expected != nullptr;
+
+        // Whole segment handed to the reader in one piece.
+        bool accepted = false;
+        std::string whole = WriteBackCell(std::vector<std::string>(1, text), &accepted);
+        EXPECT_EQ(shouldAccept, accepted) << cells[i].input;
+        if (shouldAccept) EXPECT_STREQ(cells[i].expected, whole.c_str()) << cells[i].input;
+
+        // One byte at a time.
+        accepted = true;
+        std::string bytewise = WriteBackCell(OneByteChunks(text), &accepted);
+        EXPECT_EQ(shouldAccept, accepted) << ("byte " + text).c_str();
+        if (shouldAccept) EXPECT_STREQ(cells[i].expected, bytewise.c_str()) << ("byte " + text).c_str();
+
+        // Cut at every position and re-feed the two pieces.
+        for (size_t cut = 0; cut <= text.size(); ++cut) {
+            std::vector<std::string> pieces;
+            pieces.push_back(text.substr(0, cut));
+            pieces.push_back(text.substr(cut));
+            accepted = true;
+            std::string split = WriteBackCell(pieces, &accepted);
+            EXPECT_EQ(shouldAccept, accepted) << (text + " cut@" + std::to_string(cut)).c_str();
+            if (shouldAccept)
+                EXPECT_STREQ(cells[i].expected, split.c_str()) << (text + " cut@" + std::to_string(cut)).c_str();
+        }
+    }
+
+    // The whole table on one sheet: +12 followed by 1.0 must both be right,
+    // and the byte-at-a-time reading must match the whole-segment reading.
+    const char* table = "[+12,1.0,+1.5,+2.0,2.0,-1,-0.0]";
+    bool acceptedWhole = false, acceptedBytes = false;
+    std::string tableWhole = DumpDocument(std::vector<std::string>(1, table), &acceptedWhole);
+    std::string tableBytes = DumpDocument(OneByteChunks(table), &acceptedBytes);
+    EXPECT_TRUE(acceptedWhole);
+    EXPECT_TRUE(acceptedBytes);
+    EXPECT_STREQ("[12,1,1.5,2,2,-1,-0.0]", tableWhole.c_str());
+    EXPECT_STREQ(tableWhole.c_str(), tableBytes.c_str());
 }
 
 // UTF8 -> TargetEncoding -> UTF8

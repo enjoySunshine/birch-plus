@@ -19,7 +19,9 @@
 #include "rapidjson/internal/itoa.h"
 #include "rapidjson/memorystream.h"
 
+#include <cstring>
 #include <limits>
+#include <vector>
 
 using namespace rapidjson;
 
@@ -105,6 +107,12 @@ struct ParseDoubleHandler : BaseReaderHandler<UTF8<>, ParseDoubleHandler> {
     ParseDoubleHandler() : step_(0), actual_() {}
     bool Default() { ADD_FAILURE(); return false; }
     bool Double(double d) { actual_ = d; step_++; return true; }
+    // Integral doubles are now serialized without a decimal point (e.g. 1.0 -> "1"),
+    // so re-parsing the dtoa output dispatches an integer event.
+    bool Int(int d) { actual_ = static_cast<double>(d); step_++; return true; }
+    bool Uint(unsigned d) { actual_ = static_cast<double>(d); step_++; return true; }
+    bool Int64(int64_t d) { actual_ = static_cast<double>(d); step_++; return true; }
+    bool Uint64(uint64_t d) { actual_ = static_cast<double>(d); step_++; return true; }
 
     unsigned step_;
     double actual_;
@@ -182,6 +190,111 @@ TEST(Reader, ParseNumber_Integer) {
         }
     }
 #undef TEST_INTEGER
+}
+
+// Delivers the input one byte at a time through separate chunks, exercising the
+// same ParseNumber() path with no whole-buffer lookahead.
+struct OneByteAtATimeStream {
+    typedef char Ch;
+    const char* src_;
+    size_t len_;
+    size_t pos_;
+    std::vector<char> putbuf_;
+    size_t putpos_;
+    OneByteAtATimeStream(const char* s) : src_(s), len_(std::strlen(s)), pos_(0), putpos_(0) {}
+    Ch Peek() const { return pos_ < len_ ? src_[pos_] : '\0'; }
+    Ch Take() { return pos_ < len_ ? src_[pos_++] : '\0'; }
+    size_t Tell() const { return pos_; }
+    // Present only to satisfy the insitu template; this test never parses insitu.
+    Ch* PutBegin() { putbuf_.assign(len_ + 1, '\0'); putpos_ = 0; return &putbuf_[0]; }
+    void Put(Ch c) { if (putpos_ < putbuf_.size()) putbuf_[putpos_++] = c; }
+    size_t PutEnd(Ch* begin) { return begin == &putbuf_[0] ? putpos_ : 0; }
+};
+
+TEST(Reader, ParseNumber_LeadingPlus) {
+    // A leading plus is accepted and has no effect on the value.
+    {
+        ParseUintHandler h;
+        Reader reader;
+        StringStream s("+12");
+        EXPECT_TRUE(reader.Parse(s, h));
+        EXPECT_EQ(1u, h.step_);
+        EXPECT_EQ(12u, h.actual_);
+    }
+    {
+        ParseDoubleHandler h;
+        Reader reader;
+        StringStream s("+1.5");
+        EXPECT_TRUE(reader.Parse(s, h));
+        EXPECT_EQ(1u, h.step_);
+        EXPECT_DOUBLE_EQ(1.5, h.actual_);
+    }
+    {
+        ParseDoubleHandler h;
+        Reader reader;
+        StringStream s("+2.0");
+        EXPECT_TRUE(reader.Parse(s, h));
+        EXPECT_EQ(1u, h.step_);
+        EXPECT_DOUBLE_EQ(2.0, h.actual_);
+    }
+
+    // The plus must not relax the leading-zero rule.
+    {
+        BaseReaderHandler<> h;
+        Reader reader;
+        StringStream s("00.1");
+        EXPECT_FALSE(reader.Parse(s, h));
+        EXPECT_EQ(kParseErrorDocumentRootNotSingular, reader.GetParseErrorCode());
+    }
+    {
+        BaseReaderHandler<> h;
+        Reader reader;
+        StringStream s("+00.1");
+        EXPECT_FALSE(reader.Parse(s, h));
+    }
+
+    // Malformed signs are still rejected.
+    {
+        BaseReaderHandler<> h;
+        Reader reader;
+        StringStream s("+");
+        EXPECT_FALSE(reader.Parse(s, h));
+    }
+    {
+        BaseReaderHandler<> h;
+        Reader reader;
+        StringStream s("+-12");
+        EXPECT_FALSE(reader.Parse(s, h));
+    }
+
+    // One byte at a time must yield identical values.
+    {
+        ParseUintHandler h;
+        Reader reader;
+        OneByteAtATimeStream s("+12");
+        EXPECT_TRUE(reader.Parse(s, h));
+        EXPECT_EQ(12u, h.actual_);
+    }
+    {
+        ParseDoubleHandler h;
+        Reader reader;
+        OneByteAtATimeStream s("+1.5");
+        EXPECT_TRUE(reader.Parse(s, h));
+        EXPECT_DOUBLE_EQ(1.5, h.actual_);
+    }
+    {
+        ParseDoubleHandler h;
+        Reader reader;
+        OneByteAtATimeStream s("+2.0");
+        EXPECT_TRUE(reader.Parse(s, h));
+        EXPECT_DOUBLE_EQ(2.0, h.actual_);
+    }
+    {
+        BaseReaderHandler<> h;
+        Reader reader;
+        OneByteAtATimeStream s("00.1");
+        EXPECT_FALSE(reader.Parse(s, h));
+    }
 }
 
 template<bool fullPrecision>
